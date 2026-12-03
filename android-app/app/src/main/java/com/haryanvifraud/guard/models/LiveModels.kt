@@ -113,6 +113,30 @@ data class RiskTimelineEntryDto(
     @SerializedName("analysis_status") val analysisStatus: String
 )
 
+data class LiveSessionStatusResponse(
+    @SerializedName("session_id") val sessionId: String,
+    val status: String,
+    @SerializedName("call_direction") val callDirection: String = "UNKNOWN",
+    @SerializedName("started_at") val startedAt: String,
+    @SerializedName("ended_at") val endedAt: String? = null,
+    @SerializedName("last_analysis_at") val lastAnalysisAt: String? = null,
+    @SerializedName("last_sequence_number") val lastSequenceNumber: Int = 0,
+    @SerializedName("current_source_transcript") val currentSourceTranscript: String = "",
+    @SerializedName("current_transcript") val currentTranscript: String = "",
+    @SerializedName("previous_transcript") val previousTranscript: String = "",
+    @SerializedName("current_risk_level") val currentRiskLevel: String = "UNKNOWN",
+    @SerializedName("detected_fraud_indicators") val detectedFraudIndicators: List<String> = emptyList(),
+    @SerializedName("displayed_warnings") val displayedWarnings: List<String> = emptyList(),
+    @SerializedName("suggested_questions") val suggestedQuestions: List<String> = emptyList(),
+    @SerializedName("suggested_response") val suggestedResponse: String = "",
+    @SerializedName("recommended_action") val recommendedAction: String = "",
+    @SerializedName("flagged_statements") val flaggedStatements: List<FlaggedStatementDto> = emptyList(),
+    @SerializedName("analysis_history") val analysisHistory: List<RiskTimelineEntryDto> = emptyList(),
+    @SerializedName("total_audio_bytes_received") val totalAudioBytesReceived: Long = 0,
+    @SerializedName("api_request_count") val apiRequestCount: Int = 0,
+    @SerializedName("is_test_mode") val isTestMode: Boolean = false
+)
+
 data class LiveSessionEndRequest(
     val reason: String = "call_disconnected",
     @SerializedName("consent_withdrawn") val consentWithdrawn: Boolean = false,
