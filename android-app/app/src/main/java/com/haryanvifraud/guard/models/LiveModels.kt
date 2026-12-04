@@ -28,6 +28,14 @@ enum class CallLifecycleState {
     DISCONNECTED
 }
 
+enum class OverlayStage {
+    HIDDEN,
+    CONSENT_PROMPT,
+    WAITING_FOR_RECORDING,
+    MONITORING_ACTIVE,
+    PROTECTION_UNAVAILABLE
+}
+
 data class HealthResponse(
     val status: String,
     val mode: String,
@@ -187,6 +195,16 @@ data class LiveMonitoringUiState(
     val isMonitoring: Boolean = false,
     val isTestMode: Boolean = false,
     val sessionId: String? = null,
+    val callState: CallLifecycleState = CallLifecycleState.IDLE,
+    val overlayStage: OverlayStage = OverlayStage.HIDDEN,
+    val protectionEnabled: Boolean = false,
+    val recordingAvailable: Boolean = false,
+    val recordingMissingGuidance: Boolean = false,
+    val isAnalysisPending: Boolean = false,
+    val isAnalysisStale: Boolean = false,
+    val hasCompletedFirstAnalysis: Boolean = false,
+    val audioActivityLevel: Float = 0f,
+    val criticalAlert: Boolean = false,
     val callDirection: String = "UNKNOWN",
     val callerDisplay: String = "Unknown Caller",
     val callDurationSeconds: Long = 0L,
@@ -194,6 +212,7 @@ data class LiveMonitoringUiState(
     val activeRecordingName: String? = null,
     val activeRecordingSizeBytes: Long = 0L,
     val lastAnalysisTimeLabel: String = "--",
+    val lastAnalysisEpochMs: Long = 0L,
     val nextAnalysisCountdownSec: Int = 0,
     val currentRiskLevel: RiskLevel = RiskLevel.UNKNOWN,
     val assessmentSummary: String = "Monitoring initialized. Waiting for first readable audio snapshot.",
@@ -209,10 +228,24 @@ data class LiveMonitoringUiState(
     val pendingDisambiguationCandidates: List<RecordingCandidate> = emptyList(),
     val errorMessage: String? = null,
     val statusMessage: String? = null,
+    val backendStatus: String = "IDLE",
     val latencyMs: Double = 0.0,
     val apiRequestCount: Int = 0,
     val totalBytesUploaded: Long = 0L
-)
+) {
+    /**
+     * Enforce safety rule: never expose LOW RISK when recording is unavailable,
+     * first analysis is pending, backend failed, or previous result is stale.
+     */
+    val displayRiskLevel: RiskLevel
+        get() = when {
+            !recordingAvailable && !isTestMode -> RiskLevel.UNKNOWN
+            !hasCompletedFirstAnalysis -> RiskLevel.UNKNOWN
+            errorMessage != null -> RiskLevel.UNKNOWN
+            isAnalysisStale -> RiskLevel.UNKNOWN
+            else -> currentRiskLevel
+        }
+}
 
 data class PostCallReport(
     val sessionId: String,

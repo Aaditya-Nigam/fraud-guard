@@ -228,7 +228,30 @@ If `LIVE_API_TOKEN` is configured in `.env`, enter the exact same token in the A
 | `POST_NOTIFICATIONS` (Android 13+) | Show the persistent monitoring status indicator and MEDIUM/HIGH fraud warning alerts. |
 | `VIBRATE` | Provide tactile vibration alert on HIGH-risk fraud detection when enabled. |
 | `BIND_SCREENING_SERVICE` (`CallScreeningService`, API 29+) | Optional call screening integration to detect incoming/outgoing call initiation without replacing the default phone dialer. |
+| `SYSTEM_ALERT_WINDOW` (`Display over other apps`) | Render the Truecaller-like horizontal live fraud protection overlay above the native Android call screen. |
 | Storage Access Framework (`ACTION_OPEN_DOCUMENT_TREE`) | User-granted persistent read-only URI access to the specific call recording folder without broad storage permissions. |
+
+---
+
+## Truecaller-Like Horizontal Floating Overlay
+
+- **Service & UI**: Implemented via [`CallOverlayService`](file:///c:/Users/aadit/OneDrive/Desktop/GEN%20AI/fd_app/android-app/app/src/main/java/com/haryanvifraud/guard/services/CallOverlayService.kt), [`CallSessionManager`](file:///c:/Users/aadit/OneDrive/Desktop/GEN%20AI/fd_app/android-app/app/src/main/java/com/haryanvifraud/guard/services/CallSessionManager.kt), [`HorizontalCallOverlay`](file:///c:/Users/aadit/OneDrive/Desktop/GEN%20AI/fd_app/android-app/app/src/main/java/com/haryanvifraud/guard/ui/overlay/HorizontalCallOverlay.kt), and [`FraudVoiceAlertManager`](file:///c:/Users/aadit/OneDrive/Desktop/GEN%20AI/fd_app/android-app/app/src/main/java/com/haryanvifraud/guard/tts/FraudVoiceAlertManager.kt).
+- **Single Source of Truth**: Both the overlay and main app UI observe [`LiveMonitoringRepository`](file:///c:/Users/aadit/OneDrive/Desktop/GEN%20AI/fd_app/android-app/app/src/main/java/com/haryanvifraud/guard/repository/LiveMonitoringRepository.kt) driven by [`LiveMonitoringForegroundService`](file:///c:/Users/aadit/OneDrive/Desktop/GEN%20AI/fd_app/android-app/app/src/main/java/com/haryanvifraud/guard/services/LiveMonitoringForegroundService.kt) (no duplicate polling or duplicate backend requests).
+- **Xiaomi / Redmi / Realme Permission Setup**:
+  1. Grant **Display over other apps** (`SYSTEM_ALERT_WINDOW`) from Settings → Overlay Permission.
+  2. On MIUI/HyperOS/ColorOS, open **App info → Other permissions** and enable **Display pop-up windows while running in the background** + **Autostart**, and set **Battery saver** to **No restrictions** so incoming calls trigger the overlay reliably when the app is minimized.
+  3. Note: If the user force-stops the app from Android System Settings, Android stops delivering broadcasts/callbacks until the app is reopened.
+
+### Physical-Device Testing Checklist (Overlay & Live Calls)
+Verify the following 22 scenarios on a physical handset:
+1. Incoming call → tap **Start Protection** while ringing → waits until answered → starts monitoring.
+2. Incoming call → tap **Not Now** → overlay dismissed for that call without re-prompting.
+3. Outgoing call → consent prompt shown when active (or starts automatically if *"Ask before protecting each call"* is disabled).
+4. Declined and missed incoming calls → overlay removed immediately.
+5. Normal low-risk conversation (`LOW RISK` shown only after first analysis completes).
+6. Simulated OTP fraud, 7. Simulated bank impersonation, 8. Medium-risk warning (orange theme), 9. High-risk alert (red theme + vibration + high-priority notification + optional TTS).
+10. Vertical dragging & persisted position, 11. Expand/collapse to 48–56dp status bar, 12. Automatic expansion on new critical high-risk fraud.
+13. Main app minimized / switched to dialer, 14. Recording unavailable guidance, 15. Backend offline / 404 (`Protection Unavailable` + Retry), 16. Network disconnected, 17. Overlay permission denied fallback, 18. Consent withdrawn & session data deleted, 19. Call ended mid-API request, 20. Multiple consecutive calls, 21. Screen locked/unlocked (`VISIBILITY_PRIVATE` lock-screen protection), 22. OEM behavior across Android versions (especially Xiaomi/Redmi/Realme).
 
 ---
 

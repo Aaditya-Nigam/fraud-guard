@@ -440,3 +440,32 @@ def test_diagnostic_check_endpoint(client: TestClient, minimal_wav_bytes: bytes)
     assert data["supported"] is True
     assert data["format_detected"] == "wav"
     assert data["size_bytes"] == len(minimal_wav_bytes)
+
+
+def test_gemini_http_error_does_not_leak_api_key(
+    client: TestClient, minimal_wav_bytes: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import httpx
+
+    monkeypatch.setenv("APP_MODE", "production")
+    monkeypatch.setenv("LLM_PROVIDER", "gemini")
+    monkeypatch.setenv("GEMINI_API_KEY", "SUPER_SECRET_KEY_VALUE")
+    monkeypatch.setenv("LLM_MODEL", "gemini-3.5-flash")
+    get_settings.cache_clear()
+
+    async def fake_post(self: httpx.AsyncClient, url: str, *args: Any, **kwargs: Any) -> httpx.Response:
+        assert "SUPER_SECRET_KEY_VALUE" not in url
+        assert kwargs.get("headers", {}).get("x-goog-api-key") == "SUPER_SECRET_KEY_VALUE"
+        req = httpx.Request("POST", url)
+        return httpx.Response(404, json={"error": {"message": "Model not found"}}, request=req)
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+
+    resp = client.post(
+        "/api/live/diagnostic/check",
+        files={"file": ("diag.wav", minimal_wav_bytes, "audio/wav")},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert "SUPER_SECRET_KEY_VALUE" not in (body.get("error") or "")
+    assert "404" in (body.get("error") or "")

@@ -13,6 +13,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AssistChip
@@ -47,11 +48,13 @@ import com.haryanvifraud.guard.ui.theme.RiskUnknownSlate
 fun LiveCallAnalysisScreen(
     state: LiveMonitoringUiState,
     onSelectCandidate: (RecordingCandidate) -> Unit,
+    onSpeakText: (String) -> Unit,
     onStopMonitoring: () -> Unit,
     onWithdrawConsent: () -> Unit,
     onBack: () -> Unit
 ) {
-    val riskColor = when (state.currentRiskLevel) {
+    val displayRisk = state.displayRiskLevel
+    val riskColor = when (displayRisk) {
         RiskLevel.HIGH -> RiskHighRed
         RiskLevel.MEDIUM -> RiskMediumAmber
         RiskLevel.LOW -> RiskLowGreen
@@ -150,7 +153,7 @@ fun LiveCallAnalysisScreen(
             Card(colors = CardDefaults.cardColors(containerColor = riskColor.copy(alpha = 0.12f))) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        text = "RISK LEVEL: ${state.currentRiskLevel.name}",
+                        text = "RISK LEVEL: ${displayRisk.name}",
                         color = riskColor,
                         fontWeight = FontWeight.ExtraBold,
                         style = MaterialTheme.typography.titleMedium
@@ -164,18 +167,48 @@ fun LiveCallAnalysisScreen(
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (state.warningMessage.isNotBlank()) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Default.Warning, contentDescription = null, tint = riskColor)
-                                Text(state.warningMessage, fontWeight = FontWeight.Bold, color = riskColor)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Default.Warning, contentDescription = null, tint = riskColor)
+                                    Text(state.warningMessage, fontWeight = FontWeight.Bold, color = riskColor)
+                                }
+                                IconButton(onClick = { onSpeakText(state.warningMessage) }) {
+                                    Icon(
+                                        Icons.AutoMirrored.Filled.VolumeUp,
+                                        contentDescription = "Read warning aloud",
+                                        tint = riskColor
+                                    )
+                                }
                             }
                         }
                         if (state.suggestedResponse.isNotBlank()) {
-                            Text("Recommended Safe Response (Haryanvi):", fontWeight = FontWeight.SemiBold)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Recommended Safe Response (Haryanvi):", fontWeight = FontWeight.SemiBold)
+                                IconButton(onClick = { onSpeakText(state.suggestedResponse) }) {
+                                    Icon(
+                                        Icons.AutoMirrored.Filled.VolumeUp,
+                                        contentDescription = "Speak safe response",
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
                             Text(
                                 text = state.suggestedResponse,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .background(Color(0xFFF1F5F9))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant)
                                     .padding(10.dp),
                                 fontWeight = FontWeight.Medium
                             )

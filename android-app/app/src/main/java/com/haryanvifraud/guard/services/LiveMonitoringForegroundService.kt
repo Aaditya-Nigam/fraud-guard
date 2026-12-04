@@ -11,6 +11,7 @@ import android.os.IBinder
 import com.haryanvifraud.guard.FraudGuardApp
 import com.haryanvifraud.guard.models.LiveSessionEndRequest
 import com.haryanvifraud.guard.models.LiveSessionStartRequest
+import com.haryanvifraud.guard.models.OverlayStage
 import com.haryanvifraud.guard.models.PostCallReport
 import com.haryanvifraud.guard.models.RecordingCandidate
 import com.haryanvifraud.guard.models.RiskLevel
@@ -32,6 +33,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.MultipartBody
 import okhttp3.RequestBody.Companion.asRequestBody
@@ -41,6 +43,7 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
 class LiveMonitoringForegroundService : Service() {
 
@@ -53,6 +56,10 @@ class LiveMonitoringForegroundService : Service() {
         const val EXTRA_CALLER_LABEL = "extra_caller_label"
         const val EXTRA_TEST_MODE = "extra_test_mode"
         const val EXTRA_CONSENT_WITHDRAWN = "extra_consent_withdrawn"
+
+        private const val MIN_GROWTH_DELTA_BYTES = 512L
+        private const val RECORDING_WAIT_HINT_MS = 8_000L
+        private const val REQUEST_TIMEOUT_MS = 35_000L
 
         fun startMonitoring(
             context: Context,
@@ -92,17 +99,21 @@ class LiveMonitoringForegroundService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var monitoringJob: Job? = null
     private var timerJob: Job? = null
+    private var inFlightUploadJob: Job? = null
+    private val analysisInFlight = AtomicBoolean(false)
 
     private lateinit var notificationManager: FraudNotificationManager
     private lateinit var recordingMonitor: RecordingMonitor
     private lateinit var snapshotExtractor: SnapshotExtractor
 
+    @Volatile
     private var activeSessionId: String? = null
     private var activeCallStartMs: Long = 0L
     private var sequenceCounter: Int = 0
     private var lastUploadedSizeBytes: Long = -1L
     private var isTestSession: Boolean = false
     private var syntheticTestFile: File? = null
+    private var consecutiveFailureCount: Int = 0
 
     override fun onCreate() {
         super.onCreate()
@@ -157,18 +168,24 @@ class LiveMonitoringForegroundService : Service() {
     }
 
     private fun beginSession(direction: String, callerLabel: String, testMode: Boolean) {
+        inFlightUploadJob?.cancel()
         monitoringJob?.cancel()
         timerJob?.cancel()
+        analysisInFlight.set(false)
 
         val app = application as FraudGuardApp
         val repo = app.liveMonitoringRepository
         val prefsRepo = app.preferencesRepository
 
         notificationManager.resetDeduplication()
-        activeSessionId = UUID.randomUUID().toString()
+        app.voiceAlertManager.resetSessionAlerts()
+
+        val newSessionId = UUID.randomUUID().toString()
+        activeSessionId = newSessionId
         activeCallStartMs = System.currentTimeMillis()
         sequenceCounter = 0
         lastUploadedSizeBytes = -1L
+        consecutiveFailureCount = 0
         isTestSession = testMode
         repo.clearCandidateOverride()
 
@@ -180,15 +197,26 @@ class LiveMonitoringForegroundService : Service() {
             it.copy(
                 isMonitoring = true,
                 isTestMode = testMode,
-                sessionId = activeSessionId,
+                sessionId = newSessionId,
+                protectionEnabled = true,
+                overlayStage = OverlayStage.WAITING_FOR_RECORDING,
+                recordingAvailable = testMode,
+                recordingMissingGuidance = false,
+                isAnalysisPending = true,
+                isAnalysisStale = false,
+                hasCompletedFirstAnalysis = false,
+                audioActivityLevel = 0f,
+                criticalAlert = false,
                 callDirection = direction,
                 callerDisplay = callerLabel,
                 callDurationSeconds = 0L,
-                recordingStatus = if (testMode) "Initializing synthetic growing audio..." else "Searching for active call recording...",
+                recordingStatus = if (testMode) "Initializing synthetic growing audio..." else "Waiting for call recording...",
                 activeRecordingName = null,
                 activeRecordingSizeBytes = 0L,
+                lastAnalysisTimeLabel = "--",
+                lastAnalysisEpochMs = 0L,
                 currentRiskLevel = RiskLevel.UNKNOWN,
-                assessmentSummary = "Monitoring started. Waiting for first audio snapshot...",
+                assessmentSummary = "Preparing live fraud analysis",
                 haryanviTranscript = "",
                 englishTranslation = "",
                 fraudIndicators = emptyList(),
@@ -200,19 +228,38 @@ class LiveMonitoringForegroundService : Service() {
                 timeline = emptyList(),
                 pendingDisambiguationCandidates = emptyList(),
                 errorMessage = null,
-                statusMessage = null
+                statusMessage = null,
+                backendStatus = "CONNECTING"
             )
         }
 
         timerJob = serviceScope.launch {
             while (isActive) {
                 delay(1000L)
-                val elapsed = ((System.currentTimeMillis() - activeCallStartMs) / 1000L).coerceAtLeast(0L)
+                val now = System.currentTimeMillis()
+                val elapsed = ((now - activeCallStartMs) / 1000L).coerceAtLeast(0L)
+                val prefs = prefsRepo.getCurrentPreferences()
+                val staleThresholdMs = maxOf(prefs.analysisIntervalSeconds * 3000L, 45_000L)
+
                 repo.updateLiveState { state ->
+                    if (state.sessionId != newSessionId) return@updateLiveState state
                     val nextCd = (state.nextAnalysisCountdownSec - 1).coerceAtLeast(0)
+                    val stale = state.hasCompletedFirstAnalysis &&
+                        state.lastAnalysisEpochMs > 0L &&
+                        (now - state.lastAnalysisEpochMs) > staleThresholdMs
+                    val missingHint = !state.isTestMode &&
+                        !state.recordingAvailable &&
+                        (now - activeCallStartMs) >= RECORDING_WAIT_HINT_MS
                     state.copy(
                         callDurationSeconds = elapsed,
-                        nextAnalysisCountdownSec = nextCd
+                        nextAnalysisCountdownSec = nextCd,
+                        isAnalysisStale = stale,
+                        recordingMissingGuidance = missingHint,
+                        recordingStatus = if (missingHint && state.activeRecordingName == null) {
+                            "Please enable call recording to start fraud protection."
+                        } else {
+                            state.recordingStatus
+                        }
                     )
                 }
             }
@@ -220,10 +267,16 @@ class LiveMonitoringForegroundService : Service() {
 
         monitoringJob = serviceScope.launch {
             val prefs = prefsRepo.getCurrentPreferences()
+            if (prefs.floatingOverlayEnabled) {
+                app.callSessionManager.ensureOverlayVisible(prefs)
+            }
+
             if (!prefs.consentGranted) {
                 repo.updateLiveState {
                     it.copy(
                         isMonitoring = false,
+                        protectionEnabled = false,
+                        overlayStage = OverlayStage.PROTECTION_UNAVAILABLE,
                         errorMessage = "Participant consent not granted. Monitoring cancelled."
                     )
                 }
@@ -235,8 +288,11 @@ class LiveMonitoringForegroundService : Service() {
                 repo.updateLiveState {
                     it.copy(
                         isMonitoring = false,
+                        protectionEnabled = false,
+                        recordingAvailable = false,
+                        overlayStage = OverlayStage.PROTECTION_UNAVAILABLE,
                         recordingStatus = "Recording directory inaccessible",
-                        errorMessage = "Recording directory access was revoked or not configured. Please re-select the folder in Settings."
+                        errorMessage = "Recording folder access was revoked or not configured. Please re-select the folder in Settings."
                     )
                 }
                 stopSelf()
@@ -244,23 +300,42 @@ class LiveMonitoringForegroundService : Service() {
             }
 
             val api = ApiClientFactory.create(prefs.backendBaseUrl, prefs.liveApiToken)
-            val sid = activeSessionId!!
 
             try {
-                val startResp = api.startLiveSession(
-                    LiveSessionStartRequest(
-                        sessionId = sid,
-                        callDirection = direction,
-                        consentObtained = true,
-                        callStartTimestamp = Instant.ofEpochMilli(activeCallStartMs).toString(),
-                        analysisIntervalSeconds = prefs.analysisIntervalSeconds,
-                        isTestMode = testMode
+                val startResp = withTimeoutOrNull(15_000L) {
+                    api.startLiveSession(
+                        LiveSessionStartRequest(
+                            sessionId = newSessionId,
+                            callDirection = direction,
+                            consentObtained = true,
+                            callStartTimestamp = Instant.ofEpochMilli(activeCallStartMs).toString(),
+                            analysisIntervalSeconds = prefs.analysisIntervalSeconds,
+                            isTestMode = testMode
+                        )
                     )
-                )
+                }
+                if (startResp == null) {
+                    repo.updateLiveState {
+                        it.copy(
+                            overlayStage = OverlayStage.PROTECTION_UNAVAILABLE,
+                            backendStatus = "TIMEOUT",
+                            errorMessage = "Unable to connect to the server (timeout)."
+                        )
+                    }
+                    stopSelf()
+                    return@launch
+                }
                 if (!startResp.isSuccessful) {
                     repo.updateLiveState {
                         it.copy(
-                            errorMessage = "Backend rejected session start (HTTP ${startResp.code()})."
+                            overlayStage = OverlayStage.PROTECTION_UNAVAILABLE,
+                            backendStatus = "HTTP_${startResp.code()}",
+                            errorMessage = when (startResp.code()) {
+                                401 -> "Authentication failed. Check your API Bearer Token in Settings."
+                                404 -> "Backend endpoint not found (HTTP 404). Check Server URL."
+                                429 -> "Rate limit reached. Please wait a moment and retry."
+                                else -> "Backend rejected session start (HTTP ${startResp.code()})."
+                            }
                         )
                     }
                     stopSelf()
@@ -270,14 +345,21 @@ class LiveMonitoringForegroundService : Service() {
                 if (startBody != null && !startBody.aiAvailable && !testMode) {
                     repo.updateLiveState {
                         it.copy(
-                            statusMessage = "Backend reports live AI unavailable (check GEMINI_API_KEY / APP_MODE=production)."
+                            overlayStage = OverlayStage.PROTECTION_UNAVAILABLE,
+                            backendStatus = "AI_UNAVAILABLE",
+                            statusMessage = "Backend reports live AI unavailable (check GEMINI_API_KEY / APP_MODE=production).",
+                            errorMessage = "Live AI analysis is currently unavailable on the server."
                         )
                     }
+                } else {
+                    repo.updateLiveState { it.copy(backendStatus = "ONLINE") }
                 }
             } catch (e: Exception) {
                 repo.updateLiveState {
                     it.copy(
-                        errorMessage = "Cannot reach backend server (${e.message ?: "network error"})."
+                        overlayStage = OverlayStage.PROTECTION_UNAVAILABLE,
+                        backendStatus = "OFFLINE",
+                        errorMessage = "Unable to connect to the server."
                     )
                 }
                 stopSelf()
@@ -285,17 +367,15 @@ class LiveMonitoringForegroundService : Service() {
             }
 
             if (testMode) {
-                runSyntheticTestLoop(api, sid, prefs.analysisIntervalSeconds)
+                runSyntheticTestLoop(api, newSessionId, prefs.analysisIntervalSeconds)
                 return@launch
             }
 
             val matcher = RecordingCandidateMatcher(activeCallStartMs)
             var lockedCandidate: RecordingCandidate? = null
-            val intervalMs = prefs.analysisIntervalSeconds * 1000L
             var lastUploadTriggerMs = 0L
 
-            while (isActive) {
-                // Allow manual user disambiguation if multiple files matched
+            while (isActive && activeSessionId == newSessionId) {
                 val override = repo.selectedCandidateOverride.value
                 if (override != null && lockedCandidate?.uriString != override.uriString) {
                     matcher.lockCandidate(override.uriString)
@@ -308,12 +388,16 @@ class LiveMonitoringForegroundService : Service() {
                     break
                 }
 
+                val intervalMs = currentPrefs.analysisIntervalSeconds * 1000L
                 val scanResult = recordingMonitor.scanAudioFiles(currentPrefs.recordingTreeUri)
                 if (scanResult.isFailure) {
                     repo.updateLiveState {
                         it.copy(
-                            recordingStatus = "Directory access lost",
-                            errorMessage = scanResult.exceptionOrNull()?.message ?: "Directory unavailable."
+                            recordingAvailable = false,
+                            audioActivityLevel = 0f,
+                            overlayStage = OverlayStage.PROTECTION_UNAVAILABLE,
+                            recordingStatus = "Recording permission revoked",
+                            errorMessage = scanResult.exceptionOrNull()?.message ?: "Recording directory unavailable."
                         )
                     }
                     delay(2000L)
@@ -322,7 +406,17 @@ class LiveMonitoringForegroundService : Service() {
 
                 when (val discovery = matcher.evaluate(scanResult.getOrDefault(emptyList()))) {
                     is DiscoveryResult.Waiting -> {
-                        repo.updateLiveState { it.copy(recordingStatus = discovery.reason) }
+                        repo.updateLiveState {
+                            it.copy(
+                                recordingAvailable = false,
+                                audioActivityLevel = 0f,
+                                recordingStatus = if (it.recordingMissingGuidance) {
+                                    "Please enable call recording to start fraud protection."
+                                } else {
+                                    discovery.reason
+                                }
+                            )
+                        }
                     }
                     is DiscoveryResult.NeedsUserSelection -> {
                         repo.updateLiveState {
@@ -334,34 +428,73 @@ class LiveMonitoringForegroundService : Service() {
                     }
                     is DiscoveryResult.DirectoryUnavailable -> {
                         repo.updateLiveState {
-                            it.copy(recordingStatus = discovery.reason, errorMessage = discovery.reason)
+                            it.copy(
+                                recordingAvailable = false,
+                                audioActivityLevel = 0f,
+                                overlayStage = OverlayStage.PROTECTION_UNAVAILABLE,
+                                recordingStatus = discovery.reason,
+                                errorMessage = discovery.reason
+                            )
                         }
                     }
                     is DiscoveryResult.GrowingLocked -> {
                         lockedCandidate = discovery.candidate
+                        val normalizedActivity = if (discovery.candidate.growthBytes > 0L) {
+                            (discovery.candidate.growthBytes.toFloat() / 32_768f).coerceIn(0.2f, 1.0f)
+                        } else {
+                            0f
+                        }
+
                         repo.updateLiveState {
                             it.copy(
+                                recordingAvailable = true,
+                                recordingMissingGuidance = false,
                                 activeRecordingName = discovery.candidate.displayName,
                                 activeRecordingSizeBytes = discovery.candidate.sizeBytes,
+                                audioActivityLevel = normalizedActivity,
+                                overlayStage = if (it.errorMessage != null) {
+                                    OverlayStage.PROTECTION_UNAVAILABLE
+                                } else {
+                                    OverlayStage.MONITORING_ACTIVE
+                                },
                                 recordingStatus = "Monitoring active recording (${discovery.candidate.sizeBytes / 1024} KB)"
                             )
                         }
 
                         val now = System.currentTimeMillis()
-                        if (now - lastUploadTriggerMs >= intervalMs &&
-                            discovery.candidate.sizeBytes > lastUploadedSizeBytes &&
+                        val backoffPenaltyMs = if (consecutiveFailureCount > 0) {
+                            (1000L * (1 shl consecutiveFailureCount.coerceAtMost(4)))
+                        } else {
+                            0L
+                        }
+                        val hasNewData = discovery.candidate.sizeBytes >= (lastUploadedSizeBytes + MIN_GROWTH_DELTA_BYTES)
+
+                        // Never overlap analysis requests or re-upload unchanged audio
+                        if (!analysisInFlight.get() &&
+                            now - lastUploadTriggerMs >= (intervalMs + backoffPenaltyMs) &&
+                            hasNewData &&
                             discovery.candidate.sizeBytes > 0L
                         ) {
                             lastUploadTriggerMs = now
                             repo.updateLiveState {
-                                it.copy(nextAnalysisCountdownSec = currentPrefs.analysisIntervalSeconds)
+                                it.copy(
+                                    nextAnalysisCountdownSec = currentPrefs.analysisIntervalSeconds,
+                                    isAnalysisPending = true
+                                )
                             }
-                            processAndUploadCandidate(
-                                candidate = discovery.candidate,
-                                api = api,
-                                sessionId = sid,
-                                isFinal = false
-                            )
+                            inFlightUploadJob = serviceScope.launch {
+                                if (!analysisInFlight.compareAndSet(false, true)) return@launch
+                                try {
+                                    processAndUploadCandidate(
+                                        candidate = discovery.candidate,
+                                        api = api,
+                                        sessionId = newSessionId,
+                                        isFinal = false
+                                    )
+                                } finally {
+                                    analysisInFlight.set(false)
+                                }
+                            }
                         }
                     }
                 }
@@ -382,7 +515,7 @@ class LiveMonitoringForegroundService : Service() {
         val testFile = SyntheticGrowingAudioHelper.createOrResetSyntheticWav(this)
         syntheticTestFile = testFile
 
-        while (serviceScope.isActive) {
+        while (serviceScope.isActive && activeSessionId == sessionId) {
             SyntheticGrowingAudioHelper.appendSilentAudioSeconds(testFile, intervalSeconds)
             val size = testFile.length()
             val candidate = RecordingCandidate(
@@ -395,10 +528,15 @@ class LiveMonitoringForegroundService : Service() {
             )
             repo.updateLiveState {
                 it.copy(
+                    recordingAvailable = true,
+                    recordingMissingGuidance = false,
+                    overlayStage = OverlayStage.MONITORING_ACTIVE,
                     activeRecordingName = candidate.displayName,
                     activeRecordingSizeBytes = size,
+                    audioActivityLevel = 0.7f,
                     recordingStatus = "DEV TEST MODE: Synthetic file growing (${size / 1024} KB)",
-                    nextAnalysisCountdownSec = intervalSeconds
+                    nextAnalysisCountdownSec = intervalSeconds,
+                    isAnalysisPending = true
                 )
             }
 
@@ -414,7 +552,9 @@ class LiveMonitoringForegroundService : Service() {
                 isFinal = false,
                 isTestMode = true,
                 notificationsEnabled = prefs.notificationsEnabled,
-                vibrationEnabled = prefs.vibrationEnabled
+                vibrationEnabled = prefs.vibrationEnabled,
+                voiceWarningsEnabled = prefs.voiceWarningsEnabled,
+                autoSpeakCritical = prefs.autoSpeakCriticalAlert
             )
             lastUploadedSizeBytes = size
             delay(intervalSeconds * 1000L)
@@ -427,6 +567,7 @@ class LiveMonitoringForegroundService : Service() {
         sessionId: String,
         isFinal: Boolean
     ) {
+        if (activeSessionId != sessionId) return
         val app = application as FraudGuardApp
         val repo = app.liveMonitoringRepository
         val prefs = app.preferencesRepository.getCurrentPreferences()
@@ -443,7 +584,9 @@ class LiveMonitoringForegroundService : Service() {
         when (snapshot) {
             is SnapshotResult.Skipped -> {
                 repo.updateLiveState {
+                    if (it.sessionId != sessionId) return@updateLiveState it
                     it.copy(
+                        isAnalysisPending = false,
                         recordingStatus = if (snapshot.isFormatLimitation) {
                             "Format limitation: ${snapshot.reason}"
                         } else {
@@ -454,7 +597,12 @@ class LiveMonitoringForegroundService : Service() {
             }
             is SnapshotResult.Error -> {
                 repo.updateLiveState {
-                    it.copy(errorMessage = snapshot.reason)
+                    if (it.sessionId != sessionId) return@updateLiveState it
+                    it.copy(
+                        isAnalysisPending = false,
+                        overlayStage = OverlayStage.PROTECTION_UNAVAILABLE,
+                        errorMessage = snapshot.reason
+                    )
                 }
             }
             is SnapshotResult.Ready -> {
@@ -463,7 +611,10 @@ class LiveMonitoringForegroundService : Service() {
                         ?: ((System.currentTimeMillis() - activeCallStartMs) / 1000.0)
                     if (durSec > prefs.maxSnapshotDurationSeconds) {
                         repo.updateLiveState {
-                            it.copy(statusMessage = "Snapshot duration limit reached (${prefs.maxSnapshotDurationSeconds}s).")
+                            it.copy(
+                                isAnalysisPending = false,
+                                statusMessage = "Snapshot duration limit reached (${prefs.maxSnapshotDurationSeconds}s)."
+                            )
                         }
                         return
                     }
@@ -478,7 +629,9 @@ class LiveMonitoringForegroundService : Service() {
                         isFinal = isFinal,
                         isTestMode = false,
                         notificationsEnabled = prefs.notificationsEnabled,
-                        vibrationEnabled = prefs.vibrationEnabled
+                        vibrationEnabled = prefs.vibrationEnabled,
+                        voiceWarningsEnabled = prefs.voiceWarningsEnabled,
+                        autoSpeakCritical = prefs.autoSpeakCriticalAlert
                     )
                 } finally {
                     snapshotExtractor.cleanupSnapshot(snapshot.tempFile)
@@ -497,9 +650,13 @@ class LiveMonitoringForegroundService : Service() {
         isFinal: Boolean,
         isTestMode: Boolean,
         notificationsEnabled: Boolean,
-        vibrationEnabled: Boolean
+        vibrationEnabled: Boolean,
+        voiceWarningsEnabled: Boolean,
+        autoSpeakCritical: Boolean
     ) {
-        val repo = (application as FraudGuardApp).liveMonitoringRepository
+        if (activeSessionId != sessionId) return
+        val app = application as FraudGuardApp
+        val repo = app.liveMonitoringRepository
         val reqFile = tempFile.asRequestBody(mimeType.toMediaTypeOrNull())
         val part = MultipartBody.Part.createFormData("file", tempFile.name, reqFile)
         val seqBody = seq.toString().toRequestBody("text/plain".toMediaTypeOrNull())
@@ -509,20 +666,50 @@ class LiveMonitoringForegroundService : Service() {
         val testBody = isTestMode.toString().toRequestBody("text/plain".toMediaTypeOrNull())
 
         try {
-            val response = api.analyzeSnapshot(
-                sessionId = sessionId,
-                file = part,
-                sequenceNumber = seqBody,
-                recordingDurationSeconds = durBody,
-                snapshotTimestamp = tsBody,
-                isFinal = finalBody,
-                isTestMode = testBody
-            )
+            val response = withTimeoutOrNull(REQUEST_TIMEOUT_MS) {
+                api.analyzeSnapshot(
+                    sessionId = sessionId,
+                    file = part,
+                    sequenceNumber = seqBody,
+                    recordingDurationSeconds = durBody,
+                    snapshotTimestamp = tsBody,
+                    isFinal = finalBody,
+                    isTestMode = testBody
+                )
+            }
+
+            // Discard delayed response if session was cancelled or replaced
+            if (activeSessionId != sessionId) return
+
+            if (response == null) {
+                consecutiveFailureCount++
+                repo.updateLiveState {
+                    if (it.sessionId != sessionId) return@updateLiveState it
+                    it.copy(
+                        isAnalysisPending = false,
+                        overlayStage = OverlayStage.PROTECTION_UNAVAILABLE,
+                        backendStatus = "TIMEOUT",
+                        errorMessage = "Analysis request timed out.",
+                        assessmentSummary = "Analysis unavailable"
+                    )
+                }
+                return
+            }
 
             if (!response.isSuccessful) {
+                consecutiveFailureCount++
+                val msg = when (response.code()) {
+                    404 -> "Backend session or endpoint not found (HTTP 404)."
+                    429 -> "Rate limit reached; backing off automatically."
+                    else -> "Analysis request failed (HTTP ${response.code()})."
+                }
                 repo.updateLiveState {
+                    if (it.sessionId != sessionId) return@updateLiveState it
                     it.copy(
-                        errorMessage = "Analysis request failed (HTTP ${response.code()}).",
+                        isAnalysisPending = false,
+                        overlayStage = OverlayStage.PROTECTION_UNAVAILABLE,
+                        backendStatus = "HTTP_${response.code()}",
+                        errorMessage = msg,
                         assessmentSummary = "Analysis unavailable"
                     )
                 }
@@ -530,15 +717,23 @@ class LiveMonitoringForegroundService : Service() {
             }
 
             val body = response.body() ?: return
+            if (body.sessionId != activeSessionId) return
+
             val risk = RiskLevel.fromString(body.riskLevel)
+            val nowMs = System.currentTimeMillis()
             val nowFormatted = DateTimeFormatter.ofPattern("HH:mm:ss")
                 .withZone(ZoneId.systemDefault())
-                .format(Instant.now())
+                .format(Instant.ofEpochMilli(nowMs))
 
             if (body.analysisStatus == "UNAVAILABLE" || body.analysisStatus == "ERROR") {
+                consecutiveFailureCount++
                 repo.updateLiveState {
+                    if (it.sessionId != sessionId) return@updateLiveState it
                     it.copy(
+                        isAnalysisPending = false,
                         currentRiskLevel = RiskLevel.UNKNOWN,
+                        overlayStage = OverlayStage.PROTECTION_UNAVAILABLE,
+                        backendStatus = body.analysisStatus,
                         assessmentSummary = "Analysis unavailable",
                         errorMessage = body.errorDetail ?: "Live AI analysis unavailable.",
                         lastAnalysisTimeLabel = nowFormatted
@@ -548,10 +743,15 @@ class LiveMonitoringForegroundService : Service() {
             }
 
             if (body.analysisStatus == "SKIPPED_STALE") {
+                repo.updateLiveState { it.copy(isAnalysisPending = false) }
                 return
             }
 
+            consecutiveFailureCount = 0
+            val isNewCritical = risk == RiskLevel.HIGH && body.newWarning
+
             repo.updateLiveState { state ->
+                if (state.sessionId != sessionId) return@updateLiveState state
                 val newEntry = com.haryanvifraud.guard.models.RiskTimelineEntryDto(
                     sequenceNumber = body.sequenceNumber,
                     timestamp = nowFormatted,
@@ -564,7 +764,13 @@ class LiveMonitoringForegroundService : Service() {
                     analysisStatus = body.analysisStatus
                 )
                 state.copy(
+                    isAnalysisPending = false,
+                    isAnalysisStale = false,
+                    hasCompletedFirstAnalysis = true,
+                    overlayStage = OverlayStage.MONITORING_ACTIVE,
+                    backendStatus = "ONLINE",
                     currentRiskLevel = risk,
+                    criticalAlert = isNewCritical || (risk == RiskLevel.HIGH && state.criticalAlert),
                     assessmentSummary = body.summary,
                     haryanviTranscript = body.sourceTranscript.ifBlank { state.haryanviTranscript },
                     englishTranslation = body.transcript.ifBlank { state.englishTranslation },
@@ -576,6 +782,7 @@ class LiveMonitoringForegroundService : Service() {
                     recommendedAction = body.recommendedAction,
                     timeline = state.timeline + newEntry,
                     lastAnalysisTimeLabel = nowFormatted,
+                    lastAnalysisEpochMs = nowMs,
                     errorMessage = null,
                     latencyMs = body.metrics.totalProcessingMs,
                     apiRequestCount = body.metrics.apiRequestCount,
@@ -593,13 +800,29 @@ class LiveMonitoringForegroundService : Service() {
                 notificationsEnabled = notificationsEnabled,
                 vibrationEnabled = vibrationEnabled
             )
+
+            if (isNewCritical && voiceWarningsEnabled && autoSpeakCritical) {
+                val spokenText = body.suggestedResponse.ifBlank {
+                    com.haryanvifraud.guard.tts.FraudVoiceAlertManager.DEFAULT_CRITICAL_HARYANVI_ALERT
+                }
+                app.voiceAlertManager.speakCriticalOnce(
+                    alertKey = "${sessionId}_${body.warning}",
+                    text = spokenText
+                )
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (activeSessionId != sessionId) return
+            consecutiveFailureCount++
             repo.updateLiveState {
+                if (it.sessionId != sessionId) return@updateLiveState it
                 it.copy(
+                    isAnalysisPending = false,
+                    overlayStage = OverlayStage.PROTECTION_UNAVAILABLE,
+                    backendStatus = "OFFLINE",
                     assessmentSummary = "Analysis unavailable",
-                    errorMessage = "Network or analysis timeout: ${e.message ?: "connection lost"}"
+                    errorMessage = "Unable to connect to the server (${e.message ?: "connection lost"})."
                 )
             }
         }
@@ -612,15 +835,18 @@ class LiveMonitoringForegroundService : Service() {
         val prefsRepo = app.preferencesRepository
         val currentState = repo.liveState.value
 
+        activeSessionId = null
+        inFlightUploadJob?.cancel()
         monitoringJob?.cancel()
         timerJob?.cancel()
+        analysisInFlight.set(false)
+        app.voiceAlertManager.stopSpeaking()
 
         serviceScope.launch {
             try {
                 val prefs = prefsRepo.getCurrentPreferences()
                 val api = ApiClientFactory.create(prefs.backendBaseUrl, prefs.liveApiToken)
 
-                // Attempt one final post-call analysis on finalized recording if not consent withdrawn
                 if (!consentWithdrawn && sid != null && !isTestSession && currentState.activeRecordingName != null) {
                     val override = repo.selectedCandidateOverride.value
                     val candidateUri = override?.uriString ?: run {
@@ -628,7 +854,7 @@ class LiveMonitoringForegroundService : Service() {
                         scan.firstOrNull { it.displayName == currentState.activeRecordingName }?.uriString
                     }
                     if (candidateUri != null) {
-                        delay(1200L) // Brief wait for OEM recorder to flush finalized moov atom
+                        delay(1200L)
                         val finalCandidate = RecordingCandidate(
                             uriString = candidateUri,
                             displayName = currentState.activeRecordingName,
@@ -636,20 +862,25 @@ class LiveMonitoringForegroundService : Service() {
                             lastModifiedMs = System.currentTimeMillis(),
                             mimeType = AudioFormatInspector.mimeForExtension(currentState.activeRecordingName)
                         )
+                        // Re-enable sid temporarily only for final post-call commit
+                        activeSessionId = sid
                         processAndUploadCandidate(finalCandidate, api, sid, isFinal = true)
+                        activeSessionId = null
                     }
                 }
 
                 if (sid != null) {
-                    val endResp = api.endLiveSession(
-                        sid,
-                        LiveSessionEndRequest(
-                            reason = reason,
-                            consentWithdrawn = consentWithdrawn,
-                            deleteImmediately = consentWithdrawn
+                    val endResp = withTimeoutOrNull(10_000L) {
+                        api.endLiveSession(
+                            sid,
+                            LiveSessionEndRequest(
+                                reason = reason,
+                                consentWithdrawn = consentWithdrawn,
+                                deleteImmediately = consentWithdrawn
+                            )
                         )
-                    )
-                    val endBody = endResp.body()
+                    }
+                    val endBody = endResp?.body()
                     val latest = repo.liveState.value
                     val report = PostCallReport(
                         sessionId = sid,
@@ -694,13 +925,21 @@ class LiveMonitoringForegroundService : Service() {
             } finally {
                 snapshotExtractor.cleanupAllCachedSnapshots()
                 syntheticTestFile?.delete()
-                repo.updateLiveState {
-                    it.copy(
-                        isMonitoring = false,
-                        nextAnalysisCountdownSec = 0,
-                        recordingStatus = if (consentWithdrawn) "Stopped (consent withdrawn)" else "Monitoring stopped"
-                    )
+                if (consentWithdrawn) {
+                    repo.resetLiveState()
+                } else {
+                    repo.updateLiveState {
+                        it.copy(
+                            isMonitoring = false,
+                            protectionEnabled = false,
+                            overlayStage = OverlayStage.HIDDEN,
+                            nextAnalysisCountdownSec = 0,
+                            audioActivityLevel = 0f,
+                            recordingStatus = "Monitoring stopped"
+                        )
+                    }
                 }
+                app.callSessionManager.hideOverlay()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
             }
@@ -708,6 +947,8 @@ class LiveMonitoringForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        activeSessionId = null
+        inFlightUploadJob?.cancel()
         monitoringJob?.cancel()
         timerJob?.cancel()
         snapshotExtractor.cleanupAllCachedSnapshots()

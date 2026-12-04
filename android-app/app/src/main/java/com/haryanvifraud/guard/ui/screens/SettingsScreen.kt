@@ -1,5 +1,8 @@
 package com.haryanvifraud.guard.ui.screens
 
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -25,6 +28,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -32,9 +36,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.haryanvifraud.guard.repository.UserPreferences
+import com.haryanvifraud.guard.ui.theme.RiskHighRed
+import com.haryanvifraud.guard.ui.theme.RiskLowGreen
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -43,10 +53,26 @@ fun SettingsScreen(
     onPickDirectory: () -> Unit,
     onSaveBackend: (String, String) -> Unit,
     onSaveMonitoring: (Boolean, Int, Boolean, Boolean, Boolean) -> Unit,
+    onSaveOverlayAndVoice: (Boolean, Boolean, Boolean, Boolean, Boolean, Boolean) -> Unit,
+    onResetOverlayPosition: () -> Unit,
     onSaveLimits: (Int, Int, String) -> Unit,
     onOpenDiagnostic: () -> Unit,
     onBack: () -> Unit
 ) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    var hasOverlayPermission by remember { mutableStateOf(Settings.canDrawOverlays(context)) }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasOverlayPermission = Settings.canDrawOverlays(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     var backendUrl by remember(prefs.backendBaseUrl) { mutableStateOf(prefs.backendBaseUrl) }
     var apiToken by remember(prefs.liveApiToken) { mutableStateOf(prefs.liveApiToken) }
     var liveEnabled by remember(prefs.liveMonitoringEnabled) { mutableStateOf(prefs.liveMonitoringEnabled) }
@@ -57,6 +83,13 @@ fun SettingsScreen(
     var maxSizeMb by remember(prefs.maxSnapshotSizeMb) { mutableStateOf(prefs.maxSnapshotSizeMb.toString()) }
     var maxDurSec by remember(prefs.maxSnapshotDurationSeconds) { mutableStateOf(prefs.maxSnapshotDurationSeconds.toString()) }
     var language by remember(prefs.preferredLanguage) { mutableStateOf(prefs.preferredLanguage) }
+
+    var floatingOverlayEnabled by remember(prefs.floatingOverlayEnabled) { mutableStateOf(prefs.floatingOverlayEnabled) }
+    var askBeforeProtecting by remember(prefs.askBeforeProtectingEachCall) { mutableStateOf(prefs.askBeforeProtectingEachCall) }
+    var defaultExpanded by remember(prefs.overlayDefaultExpanded) { mutableStateOf(prefs.overlayDefaultExpanded) }
+    var autoExpandHighRisk by remember(prefs.autoExpandOnHighRisk) { mutableStateOf(prefs.autoExpandOnHighRisk) }
+    var voiceWarningsEnabled by remember(prefs.voiceWarningsEnabled) { mutableStateOf(prefs.voiceWarningsEnabled) }
+    var autoSpeakCritical by remember(prefs.autoSpeakCriticalAlert) { mutableStateOf(prefs.autoSpeakCriticalAlert) }
 
     Scaffold(
         topBar = {
@@ -78,6 +111,76 @@ fun SettingsScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            // Overlay Permission Section
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Overlay Permission (Display Over Other Apps)", fontWeight = FontWeight.Bold)
+                    Text(
+                        text = if (hasOverlayPermission) {
+                            "Status: Granted — Horizontal protection banner can appear above native calls."
+                        } else {
+                            "Status: Denied — Grant 'Display over other apps' for the live floating banner. In-app monitoring and notifications still work."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (hasOverlayPermission) RiskLowGreen else RiskHighRed
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            val intent = Intent(
+                                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                Uri.parse("package:${context.packageName}")
+                            )
+                            context.startActivity(intent)
+                        }
+                    ) {
+                        Text(if (hasOverlayPermission) "Manage Overlay Permission" else "Grant Overlay Permission")
+                    }
+                }
+            }
+
+            // Floating Call Protection Section
+            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Floating Call Protection", fontWeight = FontWeight.Bold)
+                    SettingsToggleRow(
+                        label = "Enable Floating Call Overlay",
+                        checked = floatingOverlayEnabled,
+                        onCheckedChange = { floatingOverlayEnabled = it }
+                    )
+                    SettingsToggleRow(
+                        label = "Ask Before Protecting Each Call",
+                        checked = askBeforeProtecting,
+                        onCheckedChange = { askBeforeProtecting = it }
+                    )
+                    SettingsToggleRow(
+                        label = "Start Overlay Expanded by Default",
+                        checked = defaultExpanded,
+                        onCheckedChange = { defaultExpanded = it }
+                    )
+                    SettingsToggleRow(
+                        label = "Auto-Expand on High Risk",
+                        checked = autoExpandHighRisk,
+                        onCheckedChange = { autoExpandHighRisk = it }
+                    )
+                    SettingsToggleRow(
+                        label = "Enable Voice Warnings (TTS)",
+                        checked = voiceWarningsEnabled,
+                        onCheckedChange = { voiceWarningsEnabled = it }
+                    )
+                    SettingsToggleRow(
+                        label = "Auto-Speak Critical Fraud Alerts",
+                        checked = autoSpeakCritical,
+                        onCheckedChange = { autoSpeakCritical = it }
+                    )
+                    OutlinedButton(
+                        onClick = onResetOverlayPosition,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Reset Overlay Position")
+                    }
+                }
+            }
+
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Call Recording Folder", fontWeight = FontWeight.Bold)
@@ -125,30 +228,21 @@ fun SettingsScreen(
                             )
                         }
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Live Fraud Monitoring")
-                        Switch(checked = liveEnabled, onCheckedChange = { liveEnabled = it })
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Warning Notifications")
-                        Switch(checked = notificationsEnabled, onCheckedChange = { notificationsEnabled = it })
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Vibration on High Risk")
-                        Switch(checked = vibrationEnabled, onCheckedChange = { vibrationEnabled = it })
-                    }
+                    SettingsToggleRow(
+                        label = "Live Fraud Monitoring",
+                        checked = liveEnabled,
+                        onCheckedChange = { liveEnabled = it }
+                    )
+                    SettingsToggleRow(
+                        label = "Warning Notifications",
+                        checked = notificationsEnabled,
+                        onCheckedChange = { notificationsEnabled = it }
+                    )
+                    SettingsToggleRow(
+                        label = "Vibration on High Risk",
+                        checked = vibrationEnabled,
+                        onCheckedChange = { vibrationEnabled = it }
+                    )
                 }
             }
 
@@ -158,7 +252,7 @@ fun SettingsScreen(
                     OutlinedTextField(
                         value = language,
                         onValueChange = { language = it },
-                        label = { Text("Preferred Dialect / Language") },
+                        label = { Text("Preferred Warning Language / Dialect") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -178,14 +272,11 @@ fun SettingsScreen(
                             modifier = Modifier.weight(1f)
                         )
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("AI Processing Consent Granted")
-                        Switch(checked = consentGranted, onCheckedChange = { consentGranted = it })
-                    }
+                    SettingsToggleRow(
+                        label = "AI Processing Consent Granted",
+                        checked = consentGranted,
+                        onCheckedChange = { consentGranted = it }
+                    )
                 }
             }
 
@@ -193,6 +284,14 @@ fun SettingsScreen(
                 onClick = {
                     onSaveBackend(backendUrl, apiToken)
                     onSaveMonitoring(liveEnabled, intervalSec, notificationsEnabled, vibrationEnabled, consentGranted)
+                    onSaveOverlayAndVoice(
+                        floatingOverlayEnabled,
+                        askBeforeProtecting,
+                        defaultExpanded,
+                        autoExpandHighRisk,
+                        voiceWarningsEnabled,
+                        autoSpeakCritical
+                    )
                     onSaveLimits(
                         maxSizeMb.toIntOrNull() ?: 15,
                         maxDurSec.toIntOrNull() ?: 1800,
@@ -205,5 +304,21 @@ fun SettingsScreen(
                 Text("Save Settings")
             }
         }
+    }
+}
+
+@Composable
+private fun SettingsToggleRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, modifier = Modifier.weight(1f))
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }

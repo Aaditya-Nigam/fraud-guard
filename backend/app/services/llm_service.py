@@ -200,7 +200,7 @@ class GeminiProvider(BaseLLMProvider):
     def __init__(
         self,
         api_key: str,
-        model: str = "gemini-1.5-flash",
+        model: str = "gemini-3.5-flash",
         api_base_url: str = "https://generativelanguage.googleapis.com/v1beta",
         timeout_seconds: int = 60,
     ) -> None:
@@ -208,7 +208,7 @@ class GeminiProvider(BaseLLMProvider):
         clean_model = model.strip() if model else ""
         if clean_model.startswith("models/"):
             clean_model = clean_model[len("models/"):]
-        self.model = clean_model or "gemini-1.5-flash"
+        self.model = clean_model or "gemini-3.5-flash"
         self.api_base_url = (api_base_url or "https://generativelanguage.googleapis.com/v1beta").rstrip("/")
         self.timeout_seconds = timeout_seconds
 
@@ -227,8 +227,10 @@ class GeminiProvider(BaseLLMProvider):
         context_block: str = "",
     ) -> Dict[str, Any]:
         endpoint = f"{self.api_base_url}/models/{self.model}:generateContent"
-        params = {"key": self.api_key}
-        headers = {"Content-Type": "application/json"}
+        headers = {
+            "x-goog-api-key": self.api_key,
+            "Content-Type": "application/json",
+        }
 
         context_section = f"{context_block}\n\n" if context_block else ""
         user_content = (
@@ -264,7 +266,6 @@ class GeminiProvider(BaseLLMProvider):
                 try:
                     response = await client.post(
                         endpoint,
-                        params=params,
                         json=payload,
                         headers=headers,
                     )
@@ -345,7 +346,7 @@ class LLMService:
                     logger.info("No Gemini API key provided; falling back to DemoProvider.")
                     self.provider = DemoProvider()
             else:
-                model = settings.LLM_MODEL.strip() or "gemini-1.5-flash"
+                model = settings.LLM_MODEL.strip() or "gemini-3.5-flash"
                 base_url = settings.LLM_API_BASE_URL.strip() or "https://generativelanguage.googleapis.com/v1beta"
                 self.provider = GeminiProvider(
                     api_key=api_key,

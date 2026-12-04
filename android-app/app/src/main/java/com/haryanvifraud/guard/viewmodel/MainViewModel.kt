@@ -117,6 +117,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun saveOverlayAndVoiceSettings(
+        floatingOverlayEnabled: Boolean,
+        askBeforeProtectingEachCall: Boolean,
+        overlayDefaultExpanded: Boolean,
+        autoExpandOnHighRisk: Boolean,
+        voiceWarningsEnabled: Boolean,
+        autoSpeakCriticalAlert: Boolean
+    ) {
+        viewModelScope.launch {
+            prefsRepo.saveOverlayAndVoiceSettings(
+                floatingOverlayEnabled = floatingOverlayEnabled,
+                askBeforeProtectingEachCall = askBeforeProtectingEachCall,
+                overlayDefaultExpanded = overlayDefaultExpanded,
+                autoExpandOnHighRisk = autoExpandOnHighRisk,
+                voiceWarningsEnabled = voiceWarningsEnabled,
+                autoSpeakCriticalAlert = autoSpeakCriticalAlert
+            )
+        }
+    }
+
+    fun resetOverlayPosition() {
+        viewModelScope.launch {
+            prefsRepo.resetOverlayPosition()
+        }
+    }
+
+    fun speakText(text: String) {
+        app.voiceAlertManager.speakManual(text)
+    }
+
     fun updateAdvancedLimits(maxSizeMb: Int, maxDurationSec: Int, language: String) {
         viewModelScope.launch {
             prefsRepo.updateLimits(maxSizeMb, maxDurationSec, language)
@@ -163,21 +193,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun startManualMonitoring(isTestMode: Boolean = false) {
-        LiveMonitoringForegroundService.startMonitoring(
-            context = app,
-            direction = if (isTestMode) "DEV_TEST" else "MANUAL",
-            callerLabel = if (isTestMode) "Synthetic Growing WAV Test" else "Manual Live Monitoring",
-            isTestMode = isTestMode
-        )
+        app.callSessionManager.startManualOrTestMonitoring(isTestMode = isTestMode)
     }
 
     fun stopMonitoring(withdrawConsent: Boolean = false) {
-        viewModelScope.launch {
-            if (withdrawConsent) {
-                prefsRepo.withdrawConsent()
-            }
-            LiveMonitoringForegroundService.stopMonitoring(app, consentWithdrawn = withdrawConsent)
-        }
+        app.callSessionManager.onUserStopProtection(withdrawConsent = withdrawConsent)
     }
 
     fun selectDisambiguatedRecording(candidate: RecordingCandidate) {

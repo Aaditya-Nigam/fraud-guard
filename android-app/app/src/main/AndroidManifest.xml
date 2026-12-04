@@ -17,6 +17,9 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.VIBRATE" />
 
+    <!-- Truecaller-like horizontal floating overlay over native dialer -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+
     <application
         android:name=".FraudGuardApp"
         android:allowBackup="false"
@@ -44,6 +47,12 @@
             android:enabled="true"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <!-- Native WindowManager service managing the horizontal call overlay -->
+        <service
+            android:name=".services.CallOverlayService"
+            android:enabled="true"
+            android:exported="false" />
 
         <!-- Optional Android CallScreeningService (API 29+) for incoming call detection -->
         <service

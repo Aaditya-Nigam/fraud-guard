@@ -93,6 +93,11 @@ class CallStateMonitor(private val context: Context) {
     }
 
     fun reportIncomingFromScreening(direction: String, handleLabel: String) {
+        val current = _callEvents.value
+        // Do not overwrite an ongoing active call with a secondary call-waiting screening callback
+        if (current.state == CallLifecycleState.CALL_ACTIVE) {
+            return
+        }
         _callEvents.value = CallEventSnapshot(
             state = if (direction == "OUTGOING") CallLifecycleState.OUTGOING_DIALING else CallLifecycleState.INCOMING_RINGING,
             direction = direction,
@@ -106,6 +111,12 @@ class CallStateMonitor(private val context: Context) {
         val now = System.currentTimeMillis()
         when (state) {
             TelephonyManager.CALL_STATE_RINGING -> {
+                // Ignore duplicate RINGING callbacks or call-waiting RINGING while a call is already active
+                if (current.state == CallLifecycleState.INCOMING_RINGING ||
+                    current.state == CallLifecycleState.CALL_ACTIVE
+                ) {
+                    return
+                }
                 _callEvents.value = CallEventSnapshot(
                     state = CallLifecycleState.INCOMING_RINGING,
                     direction = "INCOMING",
@@ -114,6 +125,9 @@ class CallStateMonitor(private val context: Context) {
                 )
             }
             TelephonyManager.CALL_STATE_OFFHOOK -> {
+                if (current.state == CallLifecycleState.CALL_ACTIVE) {
+                    return
+                }
                 val dir = if (current.state == CallLifecycleState.INCOMING_RINGING) {
                     "INCOMING"
                 } else if (current.direction == "UNKNOWN") {
@@ -129,7 +143,9 @@ class CallStateMonitor(private val context: Context) {
                 )
             }
             TelephonyManager.CALL_STATE_IDLE -> {
-                if (current.state != CallLifecycleState.IDLE) {
+                if (current.state != CallLifecycleState.IDLE &&
+                    current.state != CallLifecycleState.DISCONNECTED
+                ) {
                     _callEvents.value = CallEventSnapshot(
                         state = CallLifecycleState.DISCONNECTED,
                         direction = current.direction,

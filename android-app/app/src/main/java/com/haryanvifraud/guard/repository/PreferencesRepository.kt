@@ -5,6 +5,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -28,7 +29,15 @@ data class UserPreferences(
     val preferredLanguage: String = "Haryanvi / Hindi",
     val maxSnapshotSizeMb: Int = 15,
     val maxSnapshotDurationSeconds: Int = 1800,
-    val retentionHours: Int = 24
+    val retentionHours: Int = 24,
+    // Floating Call Overlay & Voice Alerts
+    val floatingOverlayEnabled: Boolean = true,
+    val askBeforeProtectingEachCall: Boolean = true,
+    val overlayDefaultExpanded: Boolean = true,
+    val autoExpandOnHighRisk: Boolean = true,
+    val voiceWarningsEnabled: Boolean = true,
+    val autoSpeakCriticalAlert: Boolean = false,
+    val overlayNormalizedY: Float = 0.22f
 )
 
 class PreferencesRepository(private val context: Context) {
@@ -48,6 +57,14 @@ class PreferencesRepository(private val context: Context) {
         val MAX_SNAPSHOT_DURATION_SEC = intPreferencesKey("max_snapshot_duration_sec")
         val RETENTION_HOURS = intPreferencesKey("retention_hours")
         val LAST_UPDATED_MS = longPreferencesKey("last_updated_ms")
+
+        val FLOATING_OVERLAY_ENABLED = booleanPreferencesKey("floating_overlay_enabled")
+        val ASK_BEFORE_PROTECTING = booleanPreferencesKey("ask_before_protecting")
+        val OVERLAY_DEFAULT_EXPANDED = booleanPreferencesKey("overlay_default_expanded")
+        val AUTO_EXPAND_HIGH_RISK = booleanPreferencesKey("auto_expand_high_risk")
+        val VOICE_WARNINGS_ENABLED = booleanPreferencesKey("voice_warnings_enabled")
+        val AUTO_SPEAK_CRITICAL = booleanPreferencesKey("auto_speak_critical")
+        val OVERLAY_NORMALIZED_Y = floatPreferencesKey("overlay_normalized_y")
     }
 
     val preferencesFlow: Flow<UserPreferences> = context.dataStore.data.map { prefs ->
@@ -64,7 +81,14 @@ class PreferencesRepository(private val context: Context) {
             preferredLanguage = prefs[Keys.PREFERRED_LANGUAGE] ?: "Haryanvi / Hindi",
             maxSnapshotSizeMb = prefs[Keys.MAX_SNAPSHOT_SIZE_MB] ?: 15,
             maxSnapshotDurationSeconds = prefs[Keys.MAX_SNAPSHOT_DURATION_SEC] ?: 1800,
-            retentionHours = prefs[Keys.RETENTION_HOURS] ?: 24
+            retentionHours = prefs[Keys.RETENTION_HOURS] ?: 24,
+            floatingOverlayEnabled = prefs[Keys.FLOATING_OVERLAY_ENABLED] ?: true,
+            askBeforeProtectingEachCall = prefs[Keys.ASK_BEFORE_PROTECTING] ?: true,
+            overlayDefaultExpanded = prefs[Keys.OVERLAY_DEFAULT_EXPANDED] ?: true,
+            autoExpandOnHighRisk = prefs[Keys.AUTO_EXPAND_HIGH_RISK] ?: true,
+            voiceWarningsEnabled = prefs[Keys.VOICE_WARNINGS_ENABLED] ?: true,
+            autoSpeakCriticalAlert = prefs[Keys.AUTO_SPEAK_CRITICAL] ?: false,
+            overlayNormalizedY = (prefs[Keys.OVERLAY_NORMALIZED_Y] ?: 0.22f).coerceIn(0.05f, 0.78f)
         )
     }
 
@@ -99,6 +123,37 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.VIBRATION_ENABLED] = vibrationEnabled
             prefs[Keys.CONSENT_GRANTED] = consentGranted
             prefs[Keys.LAST_UPDATED_MS] = System.currentTimeMillis()
+        }
+    }
+
+    suspend fun saveOverlayAndVoiceSettings(
+        floatingOverlayEnabled: Boolean,
+        askBeforeProtectingEachCall: Boolean,
+        overlayDefaultExpanded: Boolean,
+        autoExpandOnHighRisk: Boolean,
+        voiceWarningsEnabled: Boolean,
+        autoSpeakCriticalAlert: Boolean
+    ) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.FLOATING_OVERLAY_ENABLED] = floatingOverlayEnabled
+            prefs[Keys.ASK_BEFORE_PROTECTING] = askBeforeProtectingEachCall
+            prefs[Keys.OVERLAY_DEFAULT_EXPANDED] = overlayDefaultExpanded
+            prefs[Keys.AUTO_EXPAND_HIGH_RISK] = autoExpandOnHighRisk
+            prefs[Keys.VOICE_WARNINGS_ENABLED] = voiceWarningsEnabled
+            prefs[Keys.AUTO_SPEAK_CRITICAL] = autoSpeakCriticalAlert
+            prefs[Keys.LAST_UPDATED_MS] = System.currentTimeMillis()
+        }
+    }
+
+    suspend fun saveOverlayNormalizedY(normalizedY: Float) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.OVERLAY_NORMALIZED_Y] = normalizedY.coerceIn(0.05f, 0.78f)
+        }
+    }
+
+    suspend fun resetOverlayPosition() {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.OVERLAY_NORMALIZED_Y] = 0.22f
         }
     }
 

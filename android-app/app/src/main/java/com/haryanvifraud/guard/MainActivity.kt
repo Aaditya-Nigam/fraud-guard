@@ -148,6 +148,7 @@ class MainActivity : ComponentActivity() {
                         LiveCallAnalysisScreen(
                             state = liveState,
                             onSelectCandidate = { vm.selectDisambiguatedRecording(it) },
+                            onSpeakText = { vm.speakText(it) },
                             onStopMonitoring = { vm.stopMonitoring(withdrawConsent = false) },
                             onWithdrawConsent = {
                                 vm.stopMonitoring(withdrawConsent = true)
@@ -172,6 +173,10 @@ class MainActivity : ComponentActivity() {
                             onSaveMonitoring = { en, interval, notif, vib, consent ->
                                 vm.saveMonitoringPreferences(en, interval, notif, vib, consent)
                             },
+                            onSaveOverlayAndVoice = { overlay, ask, defExp, autoExp, voice, autoSpeak ->
+                                vm.saveOverlayAndVoiceSettings(overlay, ask, defExp, autoExp, voice, autoSpeak)
+                            },
+                            onResetOverlayPosition = { vm.resetOverlayPosition() },
                             onSaveLimits = { mb, dur, lang -> vm.updateAdvancedLimits(mb, dur, lang) },
                             onOpenDiagnostic = { navController.navigate(NavRoutes.DIAGNOSTIC) },
                             onBack = { navController.popBackStack() }

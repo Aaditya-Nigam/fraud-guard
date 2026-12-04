@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import json
 import logging
@@ -69,7 +70,11 @@ class BhashiniService:
             self.settings.LLM_API_BASE_URL.strip()
             or "https://generativelanguage.googleapis.com/v1beta"
         ).rstrip("/")
-        endpoint = f"{base_url}/models/{model}:generateContent?key={api_key}"
+        endpoint = f"{base_url}/models/{model}:generateContent"
+        headers = {
+            "x-goog-api-key": api_key,
+            "Content-Type": "application/json",
+        }
 
         mime = self._gemini_mime_type(audio_format)
         audio_b64 = base64.b64encode(audio_bytes).decode("utf-8")
@@ -100,9 +105,40 @@ class BhashiniService:
         }
 
         timeout = httpx.Timeout(float(self.settings.REQUEST_TIMEOUT_SECONDS))
+        max_retries = 2
         async with httpx.AsyncClient(timeout=timeout) as client:
-            resp = await client.post(endpoint, json=payload)
-            resp.raise_for_status()
+            resp = None
+            for attempt in range(max_retries + 1):
+                try:
+                    resp = await client.post(endpoint, json=payload, headers=headers)
+                    if resp.status_code in (429, 500, 502, 503) and attempt < max_retries:
+                        backoff = 1.0 * (2**attempt)
+                        logger.warning(
+                            "Gemini audio API returned %s for model '%s', retrying in %.1fs...",
+                            resp.status_code,
+                            model,
+                            backoff,
+                        )
+                        await asyncio.sleep(backoff)
+                        continue
+                    resp.raise_for_status()
+                    break
+                except httpx.HTTPStatusError as exc:
+                    err_msg = ""
+                    try:
+                        err_msg = exc.response.json().get("error", {}).get("message", "")
+                    except Exception:
+                        pass
+                    detail = f": {err_msg}" if err_msg else ""
+                    raise RuntimeError(
+                        f"Gemini audio API returned HTTP {exc.response.status_code} for model '{model}'{detail}"
+                    ) from exc
+                except httpx.RequestError as exc:
+                    if attempt < max_retries:
+                        await asyncio.sleep(1.0 * (2**attempt))
+                        continue
+                    raise RuntimeError(f"Gemini audio network error: {exc.__class__.__name__}") from exc
+            assert resp is not None
             data = resp.json()
 
             candidates = data.get("candidates", [])

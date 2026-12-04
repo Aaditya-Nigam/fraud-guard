@@ -161,7 +161,7 @@ fun HomeDashboardScreen(
                     Text("Live Monitoring Controls", fontWeight = FontWeight.SemiBold)
                     if (liveState.isMonitoring) {
                         Button(onClick = onOpenLiveScreen, modifier = Modifier.fillMaxWidth()) {
-                            Text("View Active Call Analysis (${liveState.currentRiskLevel.name})")
+                            Text("View Active Call Analysis (${liveState.displayRiskLevel.name})")
                         }
                     } else {
                         Button(

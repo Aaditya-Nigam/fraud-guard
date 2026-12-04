@@ -3,8 +3,11 @@ package com.haryanvifraud.guard.ui.screens
 import android.Manifest
 import android.app.role.RoleManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -128,6 +131,21 @@ fun OnboardingScreen(
                                 Text("Call Screening Role")
                             }
                         }
+                    }
+                    OutlinedButton(onClick = {
+                        val intent = Intent(
+                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            Uri.parse("package:${context.packageName}")
+                        )
+                        context.startActivity(intent)
+                    }) {
+                        Text(
+                            if (Settings.canDrawOverlays(context)) {
+                                "Overlay Permission Granted"
+                            } else {
+                                "Grant Display Over Other Apps (Overlay)"
+                            }
+                        )
                     }
                 }
             }
