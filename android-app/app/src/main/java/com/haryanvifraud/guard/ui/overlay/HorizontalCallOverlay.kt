@@ -47,12 +47,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -151,6 +148,7 @@ fun HorizontalCallOverlay(
                         state = state,
                         accentColor = accentColor,
                         onCollapse = onToggleExpand,
+                        onStopProtection = onStopProtection,
                         onVerticalDrag = onVerticalDrag,
                         onDragEnd = onDragEnd
                     )
@@ -176,15 +174,13 @@ fun HorizontalCallOverlay(
                             OverlayStage.WAITING_FOR_RECORDING -> {
                                 WaitingStageContent(
                                     state = state,
-                                    onStopProtection = onStopProtection,
                                     onSelectCandidate = onSelectCandidate
                                 )
                             }
                             OverlayStage.PROTECTION_UNAVAILABLE -> {
                                 UnavailableStageContent(
                                     errorMessage = state.errorMessage ?: "Unable to connect to the server.",
-                                    onRetry = onRetry,
-                                    onStopProtection = onStopProtection
+                                    onRetry = onRetry
                                 )
                             }
                             OverlayStage.MONITORING_ACTIVE -> {
@@ -193,9 +189,7 @@ fun HorizontalCallOverlay(
                                     displayRisk = displayRisk,
                                     accentColor = accentColor,
                                     voiceWarningsEnabled = voiceWarningsEnabled,
-                                    onSpeakText = onSpeakText,
-                                    onStopProtection = onStopProtection,
-                                    onWithdrawConsent = onWithdrawConsent
+                                    onSpeakText = onSpeakText
                                 )
                             }
                             OverlayStage.HIDDEN -> Unit
@@ -293,14 +287,18 @@ private fun OverlayHeaderBar(
     state: LiveMonitoringUiState,
     accentColor: Color,
     onCollapse: () -> Unit,
+    onStopProtection: () -> Unit,
     onVerticalDrag: (Float) -> Unit,
     onDragEnd: () -> Unit
 ) {
     val headerTitle = when (state.overlayStage) {
         OverlayStage.WAITING_FOR_RECORDING -> "Protection Enabled"
         OverlayStage.PROTECTION_UNAVAILABLE -> "Protection Unavailable"
-        else -> "Haryanvi Fraud Guard"
+        else -> "Fraud Guard"
     }
+    val showStopInHeader = state.overlayStage == OverlayStage.WAITING_FOR_RECORDING ||
+        state.overlayStage == OverlayStage.MONITORING_ACTIVE ||
+        state.overlayStage == OverlayStage.PROTECTION_UNAVAILABLE
 
     Row(
         modifier = Modifier
@@ -317,8 +315,9 @@ private fun OverlayHeaderBar(
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
         Row(
+            modifier = Modifier.weight(1f),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Icon(
                 imageVector = Icons.Default.Shield,
@@ -330,6 +329,8 @@ private fun OverlayHeaderBar(
                 text = headerTitle,
                 fontWeight = FontWeight.Bold,
                 fontSize = 14.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 color = MaterialTheme.colorScheme.onSurface
             )
             Icon(
@@ -340,15 +341,36 @@ private fun OverlayHeaderBar(
             )
         }
 
-        IconButton(
-            onClick = onCollapse,
-            modifier = Modifier.size(36.dp)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Icon(
-                imageVector = Icons.Default.Remove,
-                contentDescription = "Minimize overlay",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            if (showStopInHeader) {
+                OutlinedButton(
+                    onClick = onStopProtection,
+                    border = BorderStroke(1.dp, RiskHighRed.copy(alpha = 0.6f)),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.height(30.dp)
+                ) {
+                    Text(
+                        text = "Stop Protection",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = RiskHighRed,
+                        maxLines = 1
+                    )
+                }
+            }
+            IconButton(
+                onClick = onCollapse,
+                modifier = Modifier.size(34.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Remove,
+                    contentDescription = "Minimize overlay",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
     }
 }
@@ -405,7 +427,6 @@ private fun ConsentStageContent(
 @Composable
 private fun WaitingStageContent(
     state: LiveMonitoringUiState,
-    onStopProtection: () -> Unit,
     onSelectCandidate: (RecordingCandidate) -> Unit
 ) {
     Text(
@@ -436,20 +457,12 @@ private fun WaitingStageContent(
             }
         }
     }
-
-    OutlinedButton(
-        onClick = onStopProtection,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Text("Stop Protection", color = RiskHighRed)
-    }
 }
 
 @Composable
 private fun UnavailableStageContent(
     errorMessage: String,
-    onRetry: () -> Unit,
-    onStopProtection: () -> Unit
+    onRetry: () -> Unit
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -470,23 +483,12 @@ private fun UnavailableStageContent(
             )
         }
     }
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    Button(
+        onClick = onRetry,
+        colors = ButtonDefaults.buttonColors(containerColor = BrandPurple),
+        modifier = Modifier.fillMaxWidth()
     ) {
-        Button(
-            onClick = onRetry,
-            colors = ButtonDefaults.buttonColors(containerColor = BrandPurple),
-            modifier = Modifier.weight(1f)
-        ) {
-            Text("Retry")
-        }
-        OutlinedButton(
-            onClick = onStopProtection,
-            modifier = Modifier.weight(1f)
-        ) {
-            Text("Stop Protection")
-        }
+        Text("Retry")
     }
 }
 
@@ -497,12 +499,9 @@ private fun MonitoringStageContent(
     displayRisk: RiskLevel,
     accentColor: Color,
     voiceWarningsEnabled: Boolean,
-    onSpeakText: (String) -> Unit,
-    onStopProtection: () -> Unit,
-    onWithdrawConsent: () -> Unit
+    onSpeakText: (String) -> Unit
 ) {
     var showQuestions by remember { mutableStateOf(false) }
-    var showMoreDetails by remember { mutableStateOf(false) }
 
     // Risk badge + Monitoring status
     Row(
@@ -733,71 +732,6 @@ private fun MonitoringStageContent(
                             )
                         }
                     }
-                }
-            }
-        }
-    }
-
-    // Expandable Details & Privacy Actions
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .clickable { showMoreDetails = !showMoreDetails }
-            .padding(vertical = 4.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            text = if (showMoreDetails) "Hide Details" else "View Details",
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 12.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Icon(
-            imageVector = if (showMoreDetails) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(18.dp)
-        )
-    }
-
-    if (showMoreDetails) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(10.dp))
-                .padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Text(
-                text = "Recording: ${state.activeRecordingName ?: "Searching..."} (${state.activeRecordingSizeBytes / 1024} KB)",
-                fontSize = 11.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            if (state.haryanviTranscript.isNotBlank()) {
-                Text("Haryanvi: ${state.haryanviTranscript}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface)
-            }
-            if (state.englishTranslation.isNotBlank()) {
-                Text("English: ${state.englishTranslation}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedButton(
-                    onClick = onStopProtection,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text("Stop Protection", fontSize = 11.sp, color = RiskHighRed)
-                }
-                TextButton(
-                    onClick = onWithdrawConsent,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text("Withdraw & Delete", fontSize = 11.sp)
                 }
             }
         }

@@ -19,5 +19,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "HaryanviFraudGuard"
+rootProject.name = "FraudGuard"
 include(":app")

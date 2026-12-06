@@ -64,7 +64,7 @@ fun HomeDashboardScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Haryanvi Fraud Guard") },
+                title = { Text("Fraud Guard") },
                 actions = {
                     IconButton(onClick = onOpenDiagnostic) {
                         Icon(Icons.Default.Build, contentDescription = "Diagnostics")

@@ -313,7 +313,7 @@ class CallSessionManager(
             liveRepository.updateLiveState {
                 it.copy(
                     overlayStage = OverlayStage.PROTECTION_UNAVAILABLE,
-                    errorMessage = "Android restricted background monitoring start. Open Haryanvi Fraud Guard to start manually."
+                    errorMessage = "Android restricted background monitoring start. Open Fraud Guard to start manually."
                 )
             }
         }
